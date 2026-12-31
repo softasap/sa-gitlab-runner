@@ -1,2 +1,50 @@
 ---
-# handlers file for sa-gitlab-runner
+# Handlers do NOT inherit task become — carry their own (etherpad lesson).
+# gitlab-runner hot-reloads config.toml (built-in SIGHUP watcher), so a
+# restart is a consistency safety net, not the primary reload path — the
+# legacy role relied on the watcher and never restarted; semantics kept.
+# Branch by service manager (alpine OpenRC vs systemd) with a shared
+# listen name; the wrong branch simply skips.
+# docker_test containers keep the restart-free convention.
+- name: Restart gitlab-runner (systemd)
+  ansible.builtin.service:
+    name: gitlab-runner
+    state: restarted
+    enabled: true
+  become: true
+  listen: Restart gitlab-runner
+  when:
+    - ansible_service_mgr == 'systemd'
+    - docker_test is not defined
+
+- name: Restart gitlab-runner (OpenRC)
+  ansible.builtin.service:
+    name: gitlab-runner
+    state: restarted
+    enabled: true
+  become: true
+  listen: Restart gitlab-runner
+  when:
+    - ansible_service_mgr == 'openrc'
+    - docker_test is not defined
+
+- name: Restart docker service (systemd)
+  ansible.builtin.service:
+    name: docker
+    state: restarted
+    daemon_reload: true
+  become: true
+  listen: Restart docker
+  when:
+    - ansible_service_mgr == 'systemd'
+    - docker_test is not defined
+
+- name: Restart docker service (OpenRC)
+  ansible.builtin.service:
+    name: docker
+    state: restarted
+  become: true
+  listen: Restart docker
+  when:
+    - ansible_service_mgr == 'openrc'
+    - docker_test is not defined

@@ -1,2 +1,16 @@
 ---
 # vars file for sa-gitlab-runner
+# Internal constants (live evidence 2026-12-30):
+# - the official EL repo config (config_file.repo?os=el&dist=9) carries
+#   repo_gpgcheck=1/gpgcheck=1 with THREE signing keys: the main packagecloud
+#   key plus the re-issued runner-specific keys (the EXPKEYSIG lesson from
+#   sa-mysql — old single-key installs fail metadata verification)
+# - the apt flow mirrors the official script.deb.sh: armored key under
+#   /etc/apt/keyrings + signed-by (keyring .asc is supported by apt >= 1.4;
+#   noble/trixie both far past that)
+__gitlab_runner_apt_keyring: /etc/apt/keyrings/runner_gitlab-runner-archive-keyring.asc
+__gitlab_runner_pkg_key_url: https://packages.gitlab.com/gpgkey/gpg.key
+__gitlab_runner_el_keys:
+  - https://packages.gitlab.com/gpgkey/gpg.key
+  - https://packages.gitlab.com/gpgkey/runner/49F16C5CC3A0F81F.pub.gpg
+  - https://packages.gitlab.com/gpgkey/runner/4C80FB51394521E9.pub.gpg

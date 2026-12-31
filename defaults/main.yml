@@ -1,24 +1,43 @@
 ---
 # defaults file for sa-gitlab-runner
+# Legacy interface preserved verbatim (variables, defaults and semantics);
+# installs are repo-tracked (no version pin): packages.gitlab.com tracks the
+# current supported line on Debian/EL, Alpine tracks its community repo.
 
 # Maximum number of jobs to run concurrently
 gitlab_runner_concurrent: '{{ ansible_processor_cores }}'
 
 # GitLab coordinator URL
 gitlab_runner_coordinator_url: 'https://gitlab.com/ci'
-# GitLab registration token
+
+# GitLab registration token. Empty (default) = registration is SKIPPED:
+# the role installs and configures the runner, config-only mode.
+# Accepts legacy registration tokens and modern 'glrt-' authentication
+# tokens (routed to `gitlab-runner register --token`).
 gitlab_runner_registration_token: ''
+
 # Runner description
 gitlab_runner_description: '{{ ansible_hostname }}'
-# Runner executor
-gitlab_runner_executor: 'shell' # docker
-# Default Docker image
+
+# Runner executor: 'shell' | 'docker'
+gitlab_runner_executor: 'shell'
+
+# Default Docker image (docker executor). Empty = flag omitted on register.
 gitlab_runner_docker_image: ''
+
 # Runner tags
 gitlab_runner_tags: []
 
-yum_repo_config_url: https://packages.gitlab.com/install/repositories/runner/gitlab-ci-multi-runner/config_file.repo?os={{ ansible_distribution }}&dist={{ ansible_distribution_major_version }}&source=script
+# Additional OS groups for the gitlab-runner user (e.g. ['docker'])
+gitlab_groups: []
 
+# packages.gitlab.com repository base. The legacy role installed the
+# discontinued runner/gitlab-ci-multi-runner repo (~v11, 2018-era); the
+# current supported repo is runner/gitlab-runner (19.x line, live-verified
+# 2026-12-30: 19.7.0-1 on ubuntu/noble + debian/trixie).
+gitlab_runner_repo_base: 'https://packages.gitlab.com/runner/gitlab-runner'
+
+# Key/value pairs applied to /etc/gitlab-runner/config.toml via lineinfile
 config_toml_base_properties:
   - {regexp: "^concurrent =.*", line: "concurrent = {{ gitlab_runner_concurrent }}"}
 

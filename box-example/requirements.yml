@@ -1,0 +1,5 @@
+---
+roles:
+  - name: softasap.sa-gitlab-runner
+    src: https://github.com/softasap/sa-gitlab-runner.git
+    version: master

@@ -1,308 +1,332 @@
+---
+# GitLab Runner install + registration, ported from the legacy
+# tasks_gitlab_runner.yml (2018-era gitlab-ci-multi-runner) and upgraded:
+# - package/repo: discontinued runner/gitlab-ci-multi-runner (~v11) ->
+#   gitlab-runner from the official runner/gitlab-runner repo (repo-tracked;
+#   live-verified 2026-12-30: 19.7.0-1 on ubuntu/noble + debian/trixie)
+# - Alpine joins the matrix as a distro-tracked install (community repo,
+#   gitlab-runner + gitlab-runner-openrc init script; the alpine daemon runs
+#   as the gitlab-runner user, so config.toml is owned by that user there)
+# - registration semantics kept verbatim: register ONLY when a token is set
+#   and the runner description is not already in `gitlab-runner list`
+#   output; modern 'glrt-' authentication tokens route to --token
+# - the docker-executor compat block (daemon.json / docker override /
+#   docker host alias / docker restart) now only applies when the docker
+#   executor is actually selected — the legacy role overwrote
+#   /etc/docker/daemon.json on every host regardless of executor — and the
+#   unconditional inline docker restart became a handler (idempotence)
+# - the legacy prebuilt-image generation (cdebootstrap + /usr/lib/gitlab-runner
+#   assets) is dead on modern packages — the 19.7.0-1 deb ships only
+#   /usr/bin/gitlab-runner (+ /usr/share helpers), no Dockerfile asset —
+#   and is not ported (documented drop)
 
-
-- block:
-
-    - name: GITLAB Runner | Key
-      apt_key:  url=https://packages.gitlab.com/runner/gitlab-ci-multi-runner/gpgkey state=present
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
-      tags:
-        - gitlab
-
-    - name: GITLAB Runner |  Dependencies
-      apt:
-       name:
-        - apt-transport-https
-       state: present
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
-      tags:
-        - gitlab
-
-    - name: GITLAB Runner | Apt repo
-      apt_repository:
-        repo: >
-          deb https://packages.gitlab.com/runner/gitlab-ci-multi-runner/{{ ansible_distribution | lower }}/
-          {{ ansible_distribution_release }} main
-        state: present
-        filename: runner_gitlab-runner
-      become: yes
-      tags:
-        - gitlab
-
-    - name: GITLAB Runner | Apt src repo
-      apt_repository:
-        repo: >
-          deb-src https://packages.gitlab.com/runner/gitlab-ci-multi-runner/{{ ansible_distribution | lower }}/
-          {{ ansible_distribution_release }} main
-        state: present
-        filename: runner_gitlab-runner
-      become: yes
-
-    - name: GITLAB Runner | Install
-      apt: name=gitlab-ci-multi-runner state=present update_cache=yes
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
-      tags:
-        - gitlab
-
+# --- Debian / Ubuntu -------------------------------------------------------
+- name: GITLAB Runner | Ensure gnupg present
+  # apt_repository validates keyrings with gpg (trixie image ships without
+  # it); same prerequisite the official script.deb.sh enforces
+  ansible.builtin.apt:
+    name: gnupg
+    state: present
+    update_cache: true
+    cache_valid_time: 86400
+  become: true
   when: ansible_os_family == 'Debian'
 
-- block:
+- name: GITLAB Runner | Ensure apt keyring directory exists
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+  become: true
+  when: ansible_os_family == 'Debian'
 
-    - name: GITLAB Runner | Install GitLab GPG key
-      rpm_key: key=https://packages.gitlab.com/runner/gitlab-ci-multi-runner/gpgkey state=present
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
-      tags:
-        - gitlab
+- name: GITLAB Runner | Install repository signing key
+  ansible.builtin.get_url:
+    url: "{{ __gitlab_runner_pkg_key_url }}"
+    dest: "{{ __gitlab_runner_apt_keyring }}"
+    mode: "0644"
+  become: true
+  when: ansible_os_family == 'Debian'
 
-    - name: GITLAB Runner | Install dependencies
-      yum:
-        name:
-        - pygpgme
-        - yum-utils
-        state: present
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
-      tags:
-        - gitlab
+- name: GITLAB Runner | Apt repo
+  ansible.builtin.apt_repository:
+    repo: "deb [signed-by={{ __gitlab_runner_apt_keyring }}] {{ gitlab_runner_repo_base }}/{{ ansible_distribution | lower }} {{ ansible_distribution_release }} main"
+    state: present
+    filename: runner_gitlab-runner
+  become: true
+  when: ansible_os_family == 'Debian'
 
-    - name: GITLAB Runner | template rpm repo
-      uri:
-        url: "{{ yum_repo_config_url }}"
-        method: GET
-        return_content: yes
-        status_code: 200
-      register: repo_content
-      tags:
-        - gitlab
+- name: GITLAB Runner | Apt src repo
+  ansible.builtin.apt_repository:
+    repo: "deb-src [signed-by={{ __gitlab_runner_apt_keyring }}] {{ gitlab_runner_repo_base }}/{{ ansible_distribution | lower }} {{ ansible_distribution_release }} main"
+    state: present
+    filename: runner_gitlab-runner
+  become: true
+  when: ansible_os_family == 'Debian'
 
-    - debug: var="repo_content"
+- name: GITLAB Runner | Install
+  ansible.builtin.apt:
+    name: gitlab-runner
+    state: present
+    update_cache: true
+    cache_valid_time: 86400
+  retries: 3
+  register: result
+  until: result is not failed
+  become: true
+  when: ansible_os_family == 'Debian'
+  tags:
+    - gitlab
 
-    # - name: Gitlab Runner | store repo
-    #   copy: content="{{ repo_content.content }}" dest=/etc/yum.repos.d/runner_gitlab.repo
-    #   become: yes
-    #   tags:
-    #     - gitlab
-
-    # - name: Gitlab Runner | chore - do not validate gpgatm
-    #   command: "sed -i'' 's/repo_gpgcheck=1/repo_gpgcheck=0/' /etc/yum.repos.d/runner_gitlab.repo"
-    #   become: yes
-    #   tags:
-    #     - gitlab
-
-    - name: Preset fact
-      set_fact:
-        yum_distribution: "{{ ansible_distribution | lower }}"
-
-    - name: Preset fact
-      set_fact:
-        yum_distribution: "el"
-      when: ansible_distribution == 'CentOS' or ansible_distribution == 'Red Hat Enterprise Linux'
-
-
-    - name:  GITLAB Runner | template rpm repo (1/2)
-      yum_repository:
-        name: runner_gitlab-ci-multi-runner
-        description: runner_gitlab-ci-multi-runner
-        baseurl: "https://packages.gitlab.com/runner/gitlab-ci-multi-runner/{{ yum_distribution | lower }}/{{ ansible_distribution_major_version }}/$basearch"
-        repo_gpgcheck: no
-        gpgcheck: no
-        enabled: yes
-        gpgkey: "https://packages.gitlab.com/runner/gitlab-ci-multi-runner/gpgkey"
-        sslverify: yes
-        sslcacert: /etc/pki/tls/certs/ca-bundle.crt
-        metadata_expire: 300
-        file: runner_gitlab.repo
-      become: yes
-      tags:
-        - skip_ansible_lint
-
-    - name: GITLAB Runner | template rpm source repo (2/2)
-      yum_repository:
-        name: runner_gitlab-ci-multi-runner-source
-        description: runner_gitlab-ci-multi-runner-source
-        baseurl: "https://packages.gitlab.com/runner/gitlab-ci-multi-runner/{{ yum_distribution | lower }}/{{ ansible_distribution_major_version }}/SRPMS"
-        repo_gpgcheck: no
-        gpgcheck: no
-        enabled: yes
-        gpgkey: "https://packages.gitlab.com/runner/gitlab-ci-multi-runner/gpgkey"
-        sslverify: yes
-        sslcacert: /etc/pki/tls/certs/ca-bundle.crt
-        metadata_expire: 300
-        file: runner_gitlab.repo
-      become: yes
-
-    - name: GITLAB Runner | Install GitLab Runner
-      yum: name=gitlab-ci-multi-runner state=present update_cache=yes
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
-      tags:
-        - gitlab
-
+# --- EL (Rocky 9) ----------------------------------------------------------
+- name: GITLAB Runner | Import GitLab signing keys
+  ansible.builtin.rpm_key:
+    key: "{{ item }}"
+    state: present
+  loop: "{{ __gitlab_runner_el_keys }}"
+  become: true
   when: ansible_os_family == 'RedHat'
 
-- name: GITLAB Runner | Check if registered
-  command: gitlab-runner list
-  register: registered_runners
-  ignore_errors: true
-  changed_when: False
+- name: GITLAB Runner | Template rpm repo (1/2)
+  ansible.builtin.yum_repository:
+    name: runner_gitlab-runner
+    description: runner_gitlab-runner
+    baseurl: "{{ gitlab_runner_repo_base }}/el/{{ ansible_distribution_major_version }}/$basearch"
+    repo_gpgcheck: true
+    gpgcheck: true
+    enabled: true
+    gpgkey: "{{ __gitlab_runner_el_keys }}"
+    sslverify: true
+    sslcacert: /etc/pki/tls/certs/ca-bundle.crt
+    metadata_expire: 300
+    file: runner_gitlab
+  become: true
+  when: ansible_os_family == 'RedHat'
 
-- debug: var="registered_runners"
+- name: GITLAB Runner | Template rpm source repo (2/2)
+  ansible.builtin.yum_repository:
+    name: runner_gitlab-runner-source
+    description: runner_gitlab-runner-source
+    baseurl: "{{ gitlab_runner_repo_base }}/el/{{ ansible_distribution_major_version }}/SRPMS"
+    repo_gpgcheck: true
+    gpgcheck: true
+    enabled: true
+    gpgkey: "{{ __gitlab_runner_el_keys }}"
+    sslverify: true
+    sslcacert: /etc/pki/tls/certs/ca-bundle.crt
+    metadata_expire: 300
+    file: runner_gitlab
+  become: true
+  when: ansible_os_family == 'RedHat'
+
+- name: GITLAB Runner | Install
+  ansible.builtin.dnf:
+    name: gitlab-runner
+    state: present
+  retries: 3
+  register: result
+  until: result is not failed
+  become: true
+  # a freshly added repo has no cached metadata, so dnf fetches it on this
+  # first transaction — no update_cache needed (and none for idempotence)
+  when: ansible_os_family == 'RedHat'
+  tags:
+    - gitlab
+
+# --- Alpine (distro-tracked community package) -----------------------------
+- name: GITLAB Runner | Ensure community repo enabled (box images may ship main only)
+  ansible.builtin.lineinfile:
+    dest: /etc/apk/repositories
+    regexp: "^https?://.*alpine.*/v[0-9.]+/community$"
+    line: "https://dl-cdn.alpinelinux.org/alpine/v{{ ansible_distribution_version | regex_replace('^(\\d+\\.\\d+).*$', '\\1') }}/community"
+    state: present
+  become: true
+  when: ansible_os_family == 'Alpine'
+
+- name: GITLAB Runner | Refresh apk index (box images ship a stale one)
+  community.general.apk:
+    update_cache: true
+  become: true
+  # index refresh is not a system state change; apk lacks apt's
+  # cache_valid_time, without this the idempotence pass always fails
+  changed_when: false
+  when: ansible_os_family == 'Alpine'
+
+- name: GITLAB Runner | Install (+ OpenRC init script subpackage)
+  community.general.apk:
+    name:
+      - gitlab-runner
+      - gitlab-runner-openrc
+    state: present
+  retries: 3
+  register: result
+  until: result is not failed
+  become: true
+  when: ansible_os_family == 'Alpine'
+  tags:
+    - gitlab
+
+# --- Common configuration / registration ----------------------------------
+
+- name: GITLAB Runner | Check if registered (list runs clean; empty output on a fresh install)
+  ansible.builtin.command: gitlab-runner list
+  register: registered_runners
+  changed_when: false
+  failed_when: false
+
+- name: GITLAB Runner | Assemble registration argv
+  # flag depends on the token type; --docker-image only when an image is set
+  # (the legacy role always passed it, empty or not)
+  ansible.builtin.set_fact:
+    __gitlab_runner_register_argv: "{{ __gitlab_runner_argv_core + __gitlab_runner_argv_docker }}"
+  vars:
+    __gitlab_runner_token_flag: "{{ '--token' if gitlab_runner_registration_token is match('^glrt-') else '--registration-token' }}"
+    __gitlab_runner_argv_core:
+      - gitlab-runner
+      - register
+      - --non-interactive
+      - --url
+      - "{{ gitlab_runner_coordinator_url }}"
+      - "{{ __gitlab_runner_token_flag }}"
+      - "{{ gitlab_runner_registration_token }}"
+      - --description
+      - "{{ gitlab_runner_description }}"
+      - --tag-list
+      - "{{ gitlab_runner_tags | join(',') }}"
+      - --executor
+      - "{{ gitlab_runner_executor }}"
+    __gitlab_runner_argv_docker: "{{ ['--docker-image', gitlab_runner_docker_image] if gitlab_runner_docker_image | length > 0 else [] }}"
+
+- name: GITLAB Runner | Ensure config.toml exists
+  # the deb post-install does not create it on a fresh host and the alpine
+  # package ships only the directory; owner follows the service user
+  # (alpine's OpenRC script runs the daemon as gitlab-runner:gitlab-runner,
+  # systemd's runs as root and reads the file itself)
+  ansible.builtin.copy:
+    content: ""
+    dest: /etc/gitlab-runner/config.toml
+    force: false
+    mode: "0600"
+    owner: "{{ 'gitlab-runner' if ansible_os_family == 'Alpine' else 'root' }}"
+    group: "{{ 'gitlab-runner' if ansible_os_family == 'Alpine' else 'root' }}"
+  become: true
+  notify: Restart gitlab-runner
 
 - name: GITLAB Runner | Tune config (base)
-  lineinfile:
+  ansible.builtin.lineinfile:
     dest: /etc/gitlab-runner/config.toml
     regexp: "{{ item.regexp }}"
     line: "{{ item.line }}"
     insertafter: "{{ item.insertafter | default('EOF') }}"
-  with_items: "{{ config_toml_base_properties | default([]) }}"
-  become: yes
+  loop: "{{ config_toml_base_properties | default([]) }}"
+  become: true
+  notify: Restart gitlab-runner
   tags:
     - gitlab
 
 - name: GITLAB Runner | Tune config (extra)
-  lineinfile:
+  ansible.builtin.lineinfile:
     dest: /etc/gitlab-runner/config.toml
     regexp: "{{ item.regexp }}"
     line: "{{ item.line }}"
     insertafter: "{{ item.insertafter | default('EOF') }}"
-  with_items: "{{ config_toml_extra_properties | default([]) }}"
-  become: yes
+  loop: "{{ config_toml_extra_properties | default([]) }}"
+  become: true
+  notify: Restart gitlab-runner
   tags:
     - gitlab
 
 - name: GITLAB Runner | Add gitlab-runner user to additional groups, if needed
-  user: name='gitlab-runner' groups="{{ item }}" append=yes
-  with_items: "{{ gitlab_groups | default([]) }}"
-  become: yes
+  ansible.builtin.user:
+    name: gitlab-runner
+    groups: "{{ item }}"
+    append: true
+  loop: "{{ gitlab_groups | default([]) }}"
+  become: true
   tags:
     - gitlab
 
 - name: Register runner to GitLab
-  command: gitlab-runner register >
-    --non-interactive
-    --url '{{ gitlab_runner_coordinator_url }}'
-    --registration-token '{{ gitlab_runner_registration_token }}'
-    --description '{{ gitlab_runner_description }}'
-    --tag-list '{{ gitlab_runner_tags | join(",") }}'
-    --executor '{{ gitlab_runner_executor }}'
-    --docker-image '{{ gitlab_runner_docker_image }}'
-  when: registered_runners.stderr.find('\n'+gitlab_runner_description) == -1 and gitlab_runner_registration_token
-  become: yes
+  # real registration needs a live GitLab coordinator + token — documented
+  # lab limit: molecule exercises the UNREGISTERED path only
+  # idempotent re-entry: skipped when the description is already listed
+  ansible.builtin.command:
+    argv: "{{ __gitlab_runner_register_argv }}"
+  when:
+    - gitlab_runner_registration_token | length > 0
+    - gitlab_runner_description not in (registered_runners.stdout + registered_runners.stderr)
+  become: true
+  changed_when: true
+  no_log: true  # the argv carries the registration token
+  notify: Restart gitlab-runner
 
 - name: GITLAB Runner | Administrator script to perform re-registration manually
-  template:
-      src: "register_runner.sh.j2"
-      dest: "/etc/gitlab-runner/register_runner.sh"
-      mode: "u=rwx,g=rx,o=rx"
-      owner: "root"
-      group: "gitlab-runner"
-  become: yes
+  ansible.builtin.template:
+    src: "register_runner.sh.j2"
+    dest: "/etc/gitlab-runner/register_runner.sh"
+    mode: "u=rwx,g=rx,o=rx"
+    owner: "root"
+    group: "gitlab-runner"
+  become: true
   tags:
     - gitlab
 
+# --- Alpine: start + enable (the distro package ships the init script but
+# starts nothing; on Debian/EL the deb post-install already did install+start) ---
+- name: GITLAB Runner | Start + enable service (OpenRC)
+  ansible.builtin.service:
+    name: gitlab-runner
+    state: started
+    enabled: true
+  become: true
+  when: ansible_os_family == 'Alpine'
+  tags:
+    - gitlab
+
+# --- Docker executor compatibility (legacy block, upgraded) ---------------
+# Legacy shape kept: daemon.json for tcp://127.0.0.1:2375, a docker.service
+# override and a 127.0.0.1 docker hosts alias. Upgrades: gated on the docker
+# executor actually being selected (legacy applied it to every host and
+# clobbered existing docker configs) and the restart became a handler.
 - name: GITLAB Runner | Reconfigure docker to be compatible with gitlab docker shared executor
-  template:
-      src: "daemon.json.j2"
-      dest: "/etc/docker/daemon.json"
-      mode: "u=rw,g=r,o=r"
-      owner: "root"
-      group: "docker"
-  become: yes
-  when: docker_test is not defined
-  tags:
-    - gitlab
+  when:
+    - gitlab_runner_executor == 'docker'
+    - docker_test is not defined
+  block:
+    - name: GITLAB Runner | Template daemon.json
+      ansible.builtin.template:
+        src: "daemon.json.j2"
+        dest: "/etc/docker/daemon.json"
+        mode: "u=rw,g=r,o=r"
+        owner: "root"
+        group: "docker"
+      become: true
+      notify: Restart docker
+      tags:
+        - gitlab
 
-- name: GITLAB Runner | Put overrides for docker service (1/2)
-  file: path="/etc/systemd/system/docker.service.d" state="directory"
-  become: yes
-  when: docker_test is not defined
-  tags:
-    - gitlab
+    - name: GITLAB Runner | Put overrides for docker service (1/2)
+      ansible.builtin.file:
+        path: "/etc/systemd/system/docker.service.d"
+        state: "directory"
+        mode: "0755"
+      become: true
+      tags:
+        - gitlab
 
-- name: GITLAB Runner | Put overrides for docker service (2/2)
-  template:
-      src: "override.conf.j2"
-      dest: "/etc/systemd/system/docker.service.d/override.conf"
-  become: yes
-  when: docker_test is not defined
-  tags:
-    - gitlab
+    - name: GITLAB Runner | Put overrides for docker service (2/2)
+      ansible.builtin.template:
+        src: "override.conf.j2"
+        dest: "/etc/systemd/system/docker.service.d/override.conf"
+        mode: "0644"
+      become: true
+      notify: Restart docker
 
-- name: GITLAB Runner | Restart docker service
-  systemd:
-    state: restarted
-    daemon_reload: yes
-    name: docker
-  become: yes
-  when: docker_test is not defined
-  tags:
-    - gitlab
-
-- name: GITLAB Runner | Add docker alias for docker host
-  lineinfile:
-    dest: /etc/hosts
-    line: "127.0.0.1 docker"
-    state: present
-  become: yes
-  when: docker_test is not defined
-  tags:
-    - gitlab
-
-- block:
-
-    - name: GITLAB Runner | Check runner image pregenerated
-      stat:
-        path: /var/lib/gitlab-runner/gitlab-runner-prebuilt.tar.xz
-      become: yes
-      register: gitlabrunnerprebuilt
-
-    - block:
-
-        - name: GITLAB Runner | detected version
-          shell: "gitlab-runner --version | grep Version: | awk '{print $2}'"
-          register: detected_gitlab_version_raw
-
-        - name: Set fact
-          set_fact:
-            detected_gitlab_version: "{{ detected_gitlab_version_raw.stdout }}"
-
-        - name: GITLAB RUnner | Ensure directory exists
-          file: path="/usr/lib/gitlab-runner" state=directory
-          become: yes
-          tags:
-            - gitlab
-
-        - name: GITLAB Runner | Template mk-prebuilt-images-fix.sh
-          template: src="mk-prebuilt-images-fix.sh" dest="/usr/lib/gitlab-runner/mk-prebuilt-images-fix.sh" mode="u=rwx,g=rx,o=rx"
-          become: yes
-          tags:
-            - gitlab
-
-        - name: GITLAB Runner | Pregenerate images, allow fail (no docker)
-          shell: /usr/lib/gitlab-runner/mk-prebuilt-images-fix.sh
-          args:
-            chdir: /usr/lib/gitlab-runner/
-            creates: /var/lib/gitlab-runner/gitlab-runner-prebuilt.tar.xz
-          become: yes
-          ignore_errors: true
-          tags:
-            - gitlab
-
-      when: gitlabrunnerprebuilt.stat.exists == False
-
-  when: ansible_os_family == 'Debian' and docker_test is not defined
+    - name: GITLAB Runner | Add docker alias for docker host
+      ansible.builtin.lineinfile:
+        dest: /etc/hosts
+        line: "127.0.0.1 docker"
+        state: present
+      become: true
+      tags:
+        - gitlab
