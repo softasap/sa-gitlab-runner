@@ -1,0 +1,4 @@
+---
+# molecule default vars for sa-gitlab-runner — intentionally light: the
+# converge exercises the role's own defaults (shell executor, empty
+# registration token = config-only, unregistered path).

@@ -1,0 +1,174 @@
+---
+# Verify sa-gitlab-runner: installed package <-> binary consistency, service
+# active+enabled across a restart (GOLD round-trip), clean `list`, the
+# documented unregistered `verify` state, and config.toml rendering.
+# Real registration needs a live GitLab coordinator + token — documented
+# lab limit; no registration is faked here.
+- name: Verify sa-gitlab-runner installation
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Collect installed package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert gitlab-runner package present
+      ansible.builtin.assert:
+        that:
+          - "'gitlab-runner' in ansible_facts.packages"
+        fail_msg: "gitlab-runner package is not installed"
+        success_msg: "gitlab-runner package is installed"
+
+    - name: Verify | gitlab-runner --version runs
+      ansible.builtin.command: gitlab-runner --version
+      changed_when: false
+      register: gr_version
+
+    - name: Verify | Extract binary version
+      ansible.builtin.set_fact:
+        gr_binary_version: "{{ (gr_version.stdout | regex_search('Version:\\s+([0-9.]+)', '\\1'))[0] }}"
+
+    - name: Verify | Report observed version
+      ansible.builtin.debug:
+        msg: >-
+          observed gitlab-runner {{ gr_binary_version }} from package
+          {{ ansible_facts.packages['gitlab-runner'][0].version }} on
+          {{ ansible_distribution }} {{ ansible_distribution_version }}
+          ({{ ansible_os_family }})
+
+    # binary <-> installed package consistency (repo-tracked install: the
+    # package IS the pin; deb 19.7.0-1 / apk 15.11.0-r7 / rpm 19.7.0 all
+    # normalize to the upstream x.y.z via the -suffix strip)
+    - name: Verify | Assert binary version matches the installed package
+      ansible.builtin.assert:
+        that:
+          - gr_binary_version == (ansible_facts.packages['gitlab-runner'][0].version | regex_replace('-.+$', ''))
+        fail_msg: "gitlab-runner binary {{ gr_binary_version }} does not match package {{ ansible_facts.packages['gitlab-runner'][0].version }}"
+        success_msg: "gitlab-runner binary matches installed package {{ ansible_facts.packages['gitlab-runner'][0].version }} (repo-tracked)"
+
+    # --- service state: active + enabled ---
+    - name: Verify | Assert service active + enabled (systemd)
+      ansible.builtin.command: "systemctl {{ item }}"
+      changed_when: false
+      register: svc_state
+      loop:
+        - "is-active gitlab-runner"
+        - "is-enabled gitlab-runner"
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert systemd service states
+      ansible.builtin.assert:
+        that:
+          - svc_state.results[0].stdout | trim == 'active'
+          - svc_state.results[1].stdout | trim == 'enabled'
+        fail_msg: "gitlab-runner service not active+enabled: {{ svc_state.results | map(attribute='stdout') | list }}"
+        success_msg: "gitlab-runner service is active + enabled"
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert service started + enabled (OpenRC)
+      ansible.builtin.shell: |
+        rc-service gitlab-runner status && rc-update show default | grep -q gitlab-runner
+      changed_when: false
+      when: ansible_service_mgr == 'openrc'
+
+    # --- GOLD: the runner survives a service restart ---
+    - name: Verify | GOLD restart the service
+      ansible.builtin.command: "gitlab-runner restart"
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert service active again after restart
+      ansible.builtin.command: "systemctl is-active gitlab-runner"
+      changed_when: false
+      register: svc_after
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert systemd service active after restart
+      ansible.builtin.assert:
+        that:
+          - svc_after.stdout | trim == 'active'
+        fail_msg: "gitlab-runner did not come back after restart: {{ svc_after.stdout }}"
+        success_msg: "gitlab-runner active after restart — round-trip proven"
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | GOLD restart the service (OpenRC)
+      ansible.builtin.service:
+        name: gitlab-runner
+        state: restarted
+      when: ansible_service_mgr == 'openrc'
+
+    # --- unregistered-path behaviors ---
+    - name: Verify | gitlab-runner list runs clean
+      ansible.builtin.command: gitlab-runner list
+      changed_when: false
+      register: gr_list
+
+    - name: Verify | Assert list rc 0
+      ansible.builtin.assert:
+        that:
+          - gr_list.rc == 0
+        fail_msg: "gitlab-runner list failed rc={{ gr_list.rc }}: {{ gr_list.stdout }} {{ gr_list.stderr }}"
+        success_msg: "gitlab-runner list runs clean ({{ (gr_list.stdout + gr_list.stderr) | trim | wordcount }} words of runtime output, no runners configured)"
+
+    - name: Verify | gitlab-runner verify on the unregistered config
+      ansible.builtin.command: gitlab-runner verify
+      changed_when: false
+      register: gr_verify
+      failed_when: false
+
+    - name: Verify | Show verify output
+      ansible.builtin.debug:
+        msg: "verify rc={{ gr_verify.rc }} stdout='{{ gr_verify.stdout | trim }}' stderr='{{ gr_verify.stderr | trim }}'"
+
+    # documented empty state, not a crash: a config with no [[runners]]
+    # verifies to rc 0, or rc 1 with the explicit 'is not valid' verdict —
+    # anything else (panic, segfault, missing binary) is a fail
+    - name: Verify | Assert verify returned the documented unregistered state
+      ansible.builtin.assert:
+        that:
+          - gr_verify.rc == 0 or (gr_verify.rc == 1 and 'is not valid' in (gr_verify.stdout + gr_verify.stderr))
+        fail_msg: "gitlab-runner verify crashed: rc={{ gr_verify.rc }} {{ gr_verify.stdout }} {{ gr_verify.stderr }}"
+        success_msg: "gitlab-runner verify reports the documented unregistered state (rc={{ gr_verify.rc }})"
+
+    # --- config rendering ---
+    - name: Verify | Assert config.toml rendered
+      ansible.builtin.stat:
+        path: /etc/gitlab-runner/config.toml
+      register: gr_config
+
+    - name: Verify | Assert config.toml exists and carries the concurrent setting
+      ansible.builtin.assert:
+        that:
+          - gr_config.stat.exists
+          - gr_config.stat.mode in ['0600', '384']
+        fail_msg: "/etc/gitlab-runner/config.toml missing or unexpected mode {{ gr_config.stat.mode }}"
+        success_msg: "config.toml present (mode {{ gr_config.stat.mode }})"
+
+    - name: Verify | Read config.toml
+      ansible.builtin.slurp:
+        src: /etc/gitlab-runner/config.toml
+      register: gr_config_content
+
+    - name: Verify | Assert concurrent setting rendered
+      ansible.builtin.assert:
+        that:
+          - (gr_config_content.content | b64decode) is search('concurrent\\s*=\\s*\\d+')
+        fail_msg: "config.toml does not carry 'concurrent = N'"
+        success_msg: "config.toml carries: {{ (gr_config_content.content | b64decode) | regex_search('concurrent\\s*=\\s*\\d+') }}"
+
+    - name: Verify | Assert re-registration helper installed
+      ansible.builtin.stat:
+        path: /etc/gitlab-runner/register_runner.sh
+      register: gr_helper
+
+    - name: Verify | Assert helper present + executable
+      ansible.builtin.assert:
+        that:
+          - gr_helper.stat.exists
+          - gr_helper.stat.executable
+        fail_msg: "register_runner.sh missing or not executable"
+        success_msg: "re-registration helper installed"

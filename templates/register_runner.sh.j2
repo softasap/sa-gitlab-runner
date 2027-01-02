@@ -1,5 +1,8 @@
 #!/bin/bash
 
+# Re-registration helper for administrators. Run manually with the token
+# exported; never stored in the script itself.
+
 export RUNNER_COORDINATOR_URL=${RUNNER_COORDINATOR_URL:-"{{ gitlab_runner_coordinator_url }}"}
 export RUNNER_REGISTRATION_TOKEN=${RUNNER_REGISTRATION_TOKEN}
 export RUNNER_DESCRIPTION="{{ gitlab_runner_description }}"
@@ -7,11 +10,23 @@ export RUNNER_TAG_LIST="{{ gitlab_runner_tags | join(",") }}"
 export RUNNER_EXECUTOR="{{ gitlab_runner_executor }}"
 export RUNNER_DOCKER_IMAGE="{{ gitlab_runner_docker_image }}"
 
-gitlab-runner register \
-    --non-interactive \
-    --url '${RUNNER_COORDINATOR_URL}' \
-    --registration-token '${RUNNER_REGISTRATION_TOKEN}' \
-    --description '${RUNNER_DESCRIPTION}' \
-    --tag-list '${RUNNER_TAG_LIST}' \
-    --executor '${RUNNER_EXECUTOR}' \
-    --docker-image '${RUNNER_DOCKER_IMAGE}'
+# modern 'glrt-' authentication tokens use --token; legacy registration
+# tokens keep --registration-token (same distinction as the role task)
+TOKEN_FLAG=--registration-token
+case "${RUNNER_REGISTRATION_TOKEN}" in
+    glrt-*) TOKEN_FLAG=--token ;;
+esac
+
+REGISTER_ARGS=(
+    --non-interactive
+    --url '${RUNNER_COORDINATOR_URL}'
+    "${TOKEN_FLAG}" '${RUNNER_REGISTRATION_TOKEN}'
+    --description '${RUNNER_DESCRIPTION}'
+    --tag-list '${RUNNER_TAG_LIST}'
+    --executor '${RUNNER_EXECUTOR}'
+)
+if [ -n "${RUNNER_DOCKER_IMAGE}" ]; then
+    REGISTER_ARGS+=(--docker-image '${RUNNER_DOCKER_IMAGE}')
+fi
+
+gitlab-runner register "${REGISTER_ARGS[@]}"
